@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nvl-pipeline"
+version = "1.0.0"
+description = "Pipeline kho NVL NYNA Coffee: Excel iPOS Inventory + bán hàng FABi → PostgreSQL (nvl_raw, nvl)"
+requires-python = ">=3.10"
+dependencies = [
+  "pandas>=2.1", "numpy>=1.26", "openpyxl>=3.1", "psycopg[binary]>=3.1", "python-dotenv>=1.0",
+]
+
+[project.scripts]
+nvl-pipeline = "nvl_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

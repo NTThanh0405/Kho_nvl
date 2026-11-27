@@ -1,0 +1,55 @@
+nvl-pipeline/
+├── .env              
+├── .gitignore
+├── README.md
+├── pyproject.toml               # cài đặt package + lệnh nvl-pipeline
+├── requirements.txt
+│
+│
+├── src/nvl_pipeline/
+│   ├── config.py                # đọc .env
+│   ├── logging_setup.py         # log ra màn hình + logs/nvl_pipeline.log (xoay vòng hằng ngày, giữ 30 ngày)
+│   ├── db.py                    # kết nối PostgreSQL, khoá chống chạy trùng, tiện ích đọc/ghi DataFrame
+│   ├── cli.py, __main__.py      # dòng lệnh nvl-pipeline
+│   ├── pipeline.py              # điều phối các bước bên dưới
+│   │
+│   ├── extract/                 # ① LẤY DỮ LIỆU – chỉ đọc, không ghi DB
+│   │   ├── ipos_excel.py        #    đọc Excel iPOS: nhận diện loại báo cáo, kỳ, các dòng dữ liệu
+│   │   └── fabi_dwh.py          #    đọc dwh FABi: dòng bán, cửa hàng, bill
+│   │
+│   ├── load_raw/                # ② ĐẨY DỮ LIỆU THÔ VÀO nvl_raw
+│   │   ├── raw_writer.py        #    ghi nvl_raw.* + nhật ký nvl_raw.load_batch
+│   │   └── file_store.py        #    data/inbox → data/archive | data/failed
+│   │
+│   ├── clean/                   # ③ LÀM SẠCH – thuần pandas, không chạm DB
+│   │   ├── common.py            #    text, số, ngày, chuẩn hoá tên
+│   │   ├── masters.py           #    danh mục: kho, đơn vị, NVL, NCC, món, loại chứng từ
+│   │   ├── movements.py         #    A05 nhập kho / A03 xuất kho → biến động kho
+│   │   ├── purchases.py         #    A11 mua hàng
+│   │   ├── stock_period.py      #    XNT chi tiết / A06 → tồn kỳ
+│   │   └── recipes.py           #    công thức + hash nội dung
+│   │
+│   ├── load_nvl/                # ④ ĐẨY DỮ LIỆU SẠCH VÀO nvl
+│   │   └── nvl_writer.py        #    upsert danh mục, xoá – nạp lại theo kỳ × kho, phiên bản công thức
+│   │
+│   └── transform/               # ⑤ TÍNH TOÁN NGHIỆP VỤ trên nvl (theo tháng)
+│       ├── store_mapping.py     #    ghép kho iPOS ↔ cửa hàng FABi (tên, dự phòng theo bill)
+│       ├── uom.py               #    quy đổi đơn vị
+│       ├── recipes.py           #    định lượng theo đơn vị chính, hiệu lực công thức
+│       ├── materials.py         #    phân loại NVL
+│       ├── costing.py           #    giá vốn BQ gia quyền, ghi giá vốn vào biến động, chỉ số giá mua
+│       ├── usage.py             #    tiêu hao định mức = bán FABi × công thức
+│       ├── transfers.py         #    khớp điều chuyển XNB ↔ NNB
+│       └── stock.py             #    tồn theo ngày, tiêu hao thực tế vs định mức theo kỳ kiểm kê
+│
+├── data/                        # file Excel nguồn (không commit)
+│   ├── README.md                #    danh sách 7 file cần xuất mỗi kỳ
+│   ├── inbox/                   #    ← bỏ file mới vào đây
+│   ├── archive/<YYYY-MM>/<loại>/#    file đã nạp
+│   └── failed/                  #    file lỗi + .error.txt
+├── logs/                        # log chạy (không commit)
+├── docs/
+    ├── thiet-ke-database.md     # thiết kế chi tiết, quy tắc nghiệp vụ
+    ├── tu_dien_du_lieu_schema_nvl_raw.xlsx
+    └── tu_dien_du_lieu_schema_nvl.xlsx
+    └── schema_nvl.xlsx   

@@ -1,0 +1,35 @@
+# Bí mật
+.env
+.env.*
+!.env.example
+
+# Dữ liệu nguồn & log (không đưa file Excel kinh doanh lên git)
+data/inbox/*
+data/archive/*
+data/failed/*
+!data/**/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Office / hệ điều hành
+~$*
+*.tmp
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
