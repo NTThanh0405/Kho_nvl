@@ -32,8 +32,12 @@ def calc_theoretical_usage(conn, month):
     sales["sale_datetime"] = pd.to_datetime(sales.sale_datetime)
     sales["sale_date"] = sales.sale_datetime.dt.date
 
-    wh = db.read_df(conn, "SELECT fabi_store_id, code AS warehouse_code FROM nvl.dim_warehouse "
-                          "WHERE fabi_store_id IS NOT NULL")
+    # 1 cửa hàng FABi → đúng 1 kho (nếu 2 kho cùng ghép 1 cửa hàng, dòng bán bị nhân đôi → trùng khoá chính).
+    # Ưu tiên kho đang hoạt động, ghép theo tên, rồi mã kho.
+    wh = db.read_df(conn, """
+        SELECT DISTINCT ON (fabi_store_id) fabi_store_id, code AS warehouse_code
+        FROM nvl.dim_warehouse WHERE fabi_store_id IS NOT NULL AND type = 'store'
+        ORDER BY fabi_store_id, is_active DESC, (store_map_method = 'NAME') DESC, code""")
     pr = db.read_df(conn, "SELECT fabi_item_id, code AS product_code, resale_material_code FROM nvl.dim_product")
     s = sales.merge(wh, on="fabi_store_id", how="left").merge(pr, on="fabi_item_id", how="left")
 

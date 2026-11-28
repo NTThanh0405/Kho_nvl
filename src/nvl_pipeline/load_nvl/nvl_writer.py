@@ -14,8 +14,8 @@ from ..clean.masters import UPSERT_SPEC
 
 log = logging.getLogger(__name__)
 
-PERIOD_PRIORITY = {"XNT_DETAIL": 2, "A06": 1, "NONE": 0}     # cùng kỳ × kho: XNT chi tiết thắng A06
 OPEN_FROM = pd.Timestamp("1900-01-01")
+ONE_SEC = pd.Timedelta(seconds=1)
 
 
 # ---------------------------------------------------------------- đọc tham chiếu cho bước clean
@@ -47,34 +47,53 @@ def write_masters(conn, masters, seen_date=None):
 
 
 # ---------------------------------------------------------------- phát sinh
-def replace_movements(conn, source_report, df, period):
-    """Xoá dòng cùng nguồn (A05/A03) trong kỳ × các kho có trong file, rồi nạp lại."""
-    db.execute(conn, "DELETE FROM nvl.fact_stock_movement WHERE source_report = %s AND doc_date BETWEEN %s AND %s "
-                     "AND warehouse_code = ANY(%s)",
-               (source_report, period[0], period[1], list(df.warehouse_code.unique())))
+def _scope(df, period, warehouse_codes):
+    """Phạm vi xoá – nạp lại: kỳ của file (không đọc được kỳ → min/max doc_date) × các kho.
+    warehouse_codes: nvl_raw.load_batch.warehouse_codes (đủ hơn danh sách kho sau khi clean bỏ dòng lỗi)."""
+    if period and period[0] is not None and period[1] is not None:
+        p_from, p_to = period
+    else:
+        p_from, p_to = min(df.doc_date), max(df.doc_date)
+        log.warning("file không có kỳ báo cáo → xoá – nạp lại theo ngày chứng từ %s – %s", p_from, p_to)
+    whs = set(warehouse_codes or []) | set(df.warehouse_code.dropna())
+    return p_from, p_to, sorted(whs)
+
+
+def replace_movements(conn, source_report, df, period, warehouse_codes=None):
+    """Xoá dòng cùng nguồn (A05/A03) trong kỳ × các kho có trong file, và mọi dòng của các phiếu có trong file
+    (phiếu đổi ngày / đổi kho trên iPOS không bị trùng khoá ux_mov_line), rồi nạp lại."""
+    if df.empty:
+        return 0
+    p_from, p_to, whs = _scope(df, period, warehouse_codes)
+    db.execute(conn, "DELETE FROM nvl.fact_stock_movement WHERE source_report = %s AND ("
+                     "(doc_date BETWEEN %s AND %s AND warehouse_code = ANY(%s)) OR doc_code = ANY(%s))",
+               (source_report, p_from, p_to, whs, list(df.doc_code.unique())))
     return db.copy_df(conn, "nvl.fact_stock_movement", df)
 
 
-def replace_purchases(conn, df, period):
-    db.execute(conn, "DELETE FROM nvl.fact_purchase_line WHERE doc_date BETWEEN %s AND %s AND warehouse_code = ANY(%s)",
-               (period[0], period[1], list(df.warehouse_code.unique())))
+def replace_purchases(conn, df, period, warehouse_codes=None):
+    """Như replace_movements: kỳ × kho, cộng mọi dòng của các phiếu có trong file (khoá chính doc_code, NVL, seq)."""
+    if df.empty:
+        return 0
+    p_from, p_to, whs = _scope(df, period, warehouse_codes)
+    db.execute(conn, "DELETE FROM nvl.fact_purchase_line WHERE "
+                     "(doc_date BETWEEN %s AND %s AND warehouse_code = ANY(%s)) OR doc_code = ANY(%s)",
+               (p_from, p_to, whs, list(df.doc_code.unique())))
     return db.copy_df(conn, "nvl.fact_purchase_line", df)
 
 
-def replace_stock_period(conn, source_report, df, period):
-    """XNT chi tiết luôn thắng A06 cùng kỳ (hoặc kỳ chồng lấn) × kho, bất kể nạp file nào trước.
-    Kỳ của 1 kho không được chồng nhau (ràng buộc ex_stock_period_overlap): xoá mọi kỳ chồng lấn của kho
-    trước khi nạp, vd đã có 01–23/11 rồi nạp 01–30/11 thì bỏ 01–23/11."""
-    whs = list(df.warehouse_code.unique())
-    overlap = "daterange(from_date, to_date, '[]') && daterange(%s, %s, '[]') AND warehouse_code = ANY(%s)"
-    existing = db.read_df(conn, f"SELECT DISTINCT warehouse_code, source_report FROM nvl.fact_stock_period "
-                                f"WHERE {overlap}", (period[0], period[1], whs))
-    stronger = set(existing[existing.source_report.map(PERIOD_PRIORITY) > PERIOD_PRIORITY[source_report]].warehouse_code)
-    if stronger:
-        log.info("bỏ qua %s kho đã có XNT chi tiết cùng kỳ", len(stronger))
-        df = df[~df.warehouse_code.isin(stronger)]
-    n_old = db.execute(conn, f"DELETE FROM nvl.fact_stock_period WHERE {overlap}",
-                       (period[0], period[1], [w for w in whs if w not in stronger]))
+def replace_stock_period(conn, source_report, df, period, warehouse_codes=None):
+    """A06 (XNT chi tiết) mới nạp thay mọi kỳ chồng lấn của cùng kho, bất kể nguồn (A06 cũ hoặc dòng NONE
+    do transform tạo). Kỳ của 1 kho không được chồng nhau (ràng buộc ex_stock_period_overlap),
+    vd đã có 01–23/11 rồi nạp 01–30/11 thì bỏ 01–23/11. Dòng NONE sẽ được calc_period_usage tạo lại."""
+    if source_report != "A06":
+        raise ValueError(f"replace_stock_period chỉ nhận nguồn A06, nhận {source_report}")
+    whs = sorted(set(warehouse_codes or []) | set(df.warehouse_code.dropna()))
+    if not whs:
+        return 0
+    n_old = db.execute(conn, "DELETE FROM nvl.fact_stock_period WHERE warehouse_code = ANY(%s) "
+                             "AND daterange(from_date, to_date, '[]') && daterange(%s, %s, '[]')",
+                       (whs, period[0], period[1]))
     if n_old:
         log.info("xoá %s dòng tồn kỳ cũ cùng kỳ / chồng lấn kỳ %s – %s", n_old, period[0], period[1])
     return db.copy_df(conn, "nvl.fact_stock_period", df)
@@ -95,8 +114,13 @@ def write_recipes(conn, hdr, lines, hashes, batch_id):
     now = pd.Timestamp.now().floor("s")
     changed["valid_from_ts"] = pd.to_datetime(changed.valid_from_ts)
     changed["switch_ts"] = pd.to_datetime(changed.updated_at).fillna(now)
-    later = changed.valid_from_ts.notna() & (changed.valid_from_ts > changed.switch_ts)
-    changed.loc[later, "switch_ts"] = changed.loc[later, "valid_from_ts"]
+    # CHECK valid_to_ts > valid_from_ts: mốc chuyển phải SAU mốc mở bản hiện hành
+    # (iPOS đổi định lượng mà không đổi 'Ngày cập nhật' → updated_at = valid_from của bản cũ)
+    early = changed.valid_from_ts.notna() & (changed.switch_ts <= changed.valid_from_ts)
+    if early.any():
+        log.warning("%s công thức đổi định lượng nhưng 'Ngày cập nhật' không sau bản hiện hành → lấy giờ nạp",
+                    int(early.sum()))
+        changed.loc[early, "switch_ts"] = np.maximum(now, changed.loc[early, "valid_from_ts"] + ONE_SEC)
     closing = changed[changed.version_no.notna()]
     for row in closing.itertuples():
         db.execute(conn, "UPDATE nvl.bom_line SET valid_to_ts = %s WHERE recipe_code = %s AND version_no = %s",

@@ -12,8 +12,14 @@ def find_batch_by_sha(conn, digest):
 
 
 def write_extract(conn, extract, file_name, digest):
-    """Ghi 1 file (IposExtract) vào nvl_raw.<bảng> + 1 dòng nhật ký. Trả về (batch_id, số dòng). Chưa commit."""
+    """Ghi 1 file (IposExtract) vào nvl_raw.<bảng> + 1 dòng nhật ký. Trả về (batch_id, số dòng). Chưa commit.
+
+    load_batch.warehouse_codes = các mã kho có trong file (cột extract.wh_column), gom ngay lúc COPY;
+    công thức (wh_column None) → NULL.
+    """
     period = extract.period
+    wh_idx = extract.columns.index(extract.wh_column) if extract.wh_column else None
+    warehouses = set()
     with conn.cursor() as cur:
         cur.execute("INSERT INTO nvl_raw.load_batch (report_code, file_name, file_sha256, from_date, to_date) "
                     "VALUES (%s,%s,%s,%s,%s) RETURNING id",
@@ -24,8 +30,11 @@ def write_extract(conn, extract, file_name, digest):
         with cur.copy(f"COPY nvl_raw.{extract.raw_table} (batch_id, sheet_name, row_no, {cols}) FROM STDIN") as cp:
             for sheet, row_no, vals in extract.rows:
                 cp.write_row([batch_id, sheet, row_no] + vals)
+                if wh_idx is not None and vals[wh_idx]:
+                    warehouses.add(vals[wh_idx])
                 n += 1
-        cur.execute("UPDATE nvl_raw.load_batch SET row_count = %s WHERE id = %s", (n, batch_id))
+        cur.execute("UPDATE nvl_raw.load_batch SET row_count = %s, warehouse_codes = %s WHERE id = %s",
+                    (n, sorted(warehouses) if wh_idx is not None else None, batch_id))
     return batch_id, n
 
 
@@ -46,9 +55,11 @@ def read_batch(conn, batch_id, raw_table):
 
 
 def mark_processed(conn, batch_id, message, warehouse_codes=None):
-    """warehouse_codes: các kho có trong file (phạm vi xoá – nạp lại); None = không theo kho (công thức)."""
+    """warehouse_codes đã ghi lúc nạp thô; chỉ truyền vào khi load_nvl muốn ghi đè (vd mã kho đã chuẩn hoá).
+    None = giữ nguyên giá trị đang có."""
     db.execute(conn, "UPDATE nvl_raw.load_batch SET status = 'processed', processed_at = now(), message = %s, "
-                     "warehouse_codes = %s WHERE id = %s", (message, warehouse_codes, batch_id))
+                     "warehouse_codes = COALESCE(%s, warehouse_codes) WHERE id = %s",
+               (message, warehouse_codes, batch_id))
 
 
 def mark_failed(conn, batch_id, message):
@@ -61,12 +72,10 @@ def batch_months(conn, batch_ids):
     if not batch_ids:
         return []
     df = db.read_df(conn, """
-        SELECT DISTINCT date_trunc('month', g)::date AS m
+        SELECT DISTINCT g::date AS m
         FROM nvl_raw.load_batch b,
-             generate_series(b.from_date, b.to_date, interval '1 month') g
-        WHERE b.id = ANY(%s) AND b.from_date IS NOT NULL
-        UNION
-        SELECT date_trunc('month', to_date)::date FROM nvl_raw.load_batch
-        WHERE id = ANY(%s) AND to_date IS NOT NULL
-        ORDER BY 1""", (list(batch_ids), list(batch_ids)))
+             generate_series(date_trunc('month', coalesce(b.from_date, b.to_date)),
+                             b.to_date, interval '1 month') g
+        WHERE b.id = ANY(%s) AND b.to_date IS NOT NULL
+        ORDER BY 1""", (list(batch_ids),))
     return list(df.m)

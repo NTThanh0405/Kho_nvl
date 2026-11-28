@@ -40,6 +40,7 @@ REQUIRED_TABLES = sorted(
 
 # Cột thêm sau bản schema đầu tiên: thiếu = DB chưa chạy docs/alter_*.sql tương ứng.
 REQUIRED_COLUMNS = {
+    "nvl_raw.load_batch": ["archive_path", "warehouse_codes"],
     "nvl.dim_warehouse": ["is_active", "updated_at", "last_seen_date"],
     "nvl.dim_material": ["is_active", "updated_at", "last_seen_date"],
     "nvl.dim_product": ["is_active", "updated_at", "last_seen_date"],
@@ -59,7 +60,7 @@ def check_schema(conn):
     cols = db.missing_columns(conn, REQUIRED_COLUMNS)
     if cols:
         raise SchemaMissing("DB thiếu cột: " + ", ".join(cols)
-                            + " – nhờ người quản lý DB chạy docs/alter_2026_11_is_active.sql")
+                            + " – nhờ người quản lý DB chạy các file docs/alter_*.sql theo thứ tự")
     log.info("schema ok: đủ %s bảng", len(REQUIRED_TABLES))
 
 
@@ -79,7 +80,7 @@ def load_files(conn, paths=None):
             if dup is not None:
                 log.info("bỏ qua %s: đã nạp (batch %s)", f.name, dup.batch_id)
                 if from_inbox:
-                    file_store.archive(f, dup.report_code, dup.to_date)
+                    file_store.archive(f, dup.report_code, dup.to_date if pd.notna(dup.to_date) else None)
                 continue
             ext = read_ipos_excel(f)
             batch_id, n = raw_writer.write_extract(conn, ext, f.name, digest)
@@ -105,30 +106,31 @@ def process_batch(conn, batch_id):
         raise ValueError(f"không có batch {batch_id} trong nvl_raw.load_batch")
     code = b.report_code.iloc[0]
     batch, df = raw_writer.read_batch(conn, batch_id, RAW_TABLE[code])
-    period = (batch.from_date, batch.to_date)
+    has_period = pd.notna(batch.from_date) and pd.notna(batch.to_date)
+    period = (batch.from_date, batch.to_date) if has_period else None
     # ngày dữ liệu của file → last_seen_date của kho / NVL / món: cuối kỳ; file không có kỳ (công thức) = ngày nạp
     seen = batch.to_date if pd.notna(batch.to_date) else pd.Timestamp(batch.created_at).date()
-    whs = None                      # các kho có trong file → nvl_raw.load_batch.warehouse_codes
+    # các kho có trong file thô (raw_writer ghi lúc nạp) → phạm vi xoá – nạp lại
+    whs = batch.warehouse_codes if isinstance(batch.warehouse_codes, (list, tuple)) else None
     try:
         doc_types = nvl_writer.read_doc_types(conn)
         nvl_writer.write_masters(conn, masters.build_masters(code, df, doc_types.key), seen_date=seen)
         if code in ("A05_RECEIPT", "A03_ISSUE"):
             src, out = movements.clean_movements(code, df, batch_id, nvl_writer.read_doc_types(conn))
-            n = nvl_writer.replace_movements(conn, src, out, period)
+            n = nvl_writer.replace_movements(conn, src, out, period, whs)
         elif code == "A11_PURCHASE":
             out = purchases.clean_purchases(df, batch_id)
-            n = nvl_writer.replace_purchases(conn, out, period)
-        elif code in ("A06_STOCK", "XNT_DETAIL"):
+            n = nvl_writer.replace_purchases(conn, out, period, whs)
+        elif code == "A06_STOCK":
             src, out = stock_period.clean_stock_period(code, df, batch_id, period)
-            n = nvl_writer.replace_stock_period(conn, src, out, period)
+            n = nvl_writer.replace_stock_period(conn, src, out, period, whs)
         elif code == "BOM":
             hdr, lines, hashes = recipes.clean_recipes(df, batch_id)
             n = nvl_writer.write_recipes(conn, hdr, lines, hashes, batch_id)
         else:
-            n = 0       # PROCESSING_COST: chỉ lưu ở nvl_raw để tham chiếu
-        if code in ("A05_RECEIPT", "A03_ISSUE", "A11_PURCHASE", "A06_STOCK", "XNT_DETAIL"):
-            whs = sorted(out.warehouse_code.dropna().unique().tolist())
-        raw_writer.mark_processed(conn, batch_id, f"{n} dòng vào nvl", whs)
+            raise ValueError(f"loại báo cáo không hỗ trợ: {code}")
+        # warehouse_codes đã ghi lúc nạp thô → mark_processed giữ nguyên (None = không ghi đè)
+        raw_writer.mark_processed(conn, batch_id, f"{n} dòng vào nvl")
         conn.commit()
         log.info("batch %s %s: %s dòng → nvl", batch_id, code, n)
     except Exception as e:

@@ -1,5 +1,6 @@
 /* =====================================================================
-   HỆ THỐNG KHO NVL – NYNA COFFEE  · schema đầy đủ nvl_raw + nvl (bản hiện hành, gồm alter_2026_11_is_active)
+   HỆ THỐNG KHO NVL – NYNA COFFEE  · schema đầy đủ nvl_raw + nvl
+   (bản hiện hành, đã gồm alter_2026_11_is_active và alter_2026_11_drop_unused)
    Người quản trị DB chạy file này khi tạo DB MỚI. DB đang chạy: chạy các file docs/alter_*.sql theo thứ tự.
    Pipeline không chạy file này và không tạo / sửa bảng.
      nvl_raw : dữ liệu thô từ file Excel iPOS + nhật ký nạp (ghi bởi package load_raw)
@@ -9,7 +10,13 @@
    GIÁ VỐN / TIỀN VỐN trong nvl đều do hệ thống tính (COST_METHOD trong .env = 'SYSTEM_WAVG').
    Giá vốn & tiền vốn của iPOS KHÔNG đưa vào nvl – chỉ nằm ở nvl_raw (cột ivt_*, *_amount);
    mọi dòng fact có batch_id + sheet_name + row_no để truy về dòng nvl_raw khi sau này chuyển sang dùng giá iPOS.
-   SQL ở đây chỉ gồm bảng (8 bảng nvl_raw + 17 bảng nvl). View cho Power BI làm ở migration sau.
+   Đầu vào: 5 file Excel iPOS
+     A11_PURCHASE → nvl_raw.purchase_detail      (Báo cáo chi tiết mua hàng)
+     A05_RECEIPT  → nvl_raw.receipt_detail       (Báo cáo chi tiết nhập kho)
+     A03_ISSUE    → nvl_raw.issue_detail         (Báo cáo chi tiết xuất kho)
+     A06_STOCK    → nvl_raw.stock_ledger_detail  (Báo cáo xuất nhập tồn chi tiết, gồm điều chỉnh kiểm kê)
+     BOM          → nvl_raw.recipe               (Danh sách công thức chế biến)
+   SQL ở đây chỉ gồm bảng (6 bảng nvl_raw = load_batch + 5 bảng thô; 17 bảng nvl). View cho Power BI làm ở migration sau.
    Khoá của danh mục = mã gốc iPOS (text) để Python ghi/đọc thẳng, không cần map id.
    Bán hàng đọc từ FABi DWH (schema dwh, cùng database) qua nvl_pipeline/extract/fabi_dwh.py.
    ===================================================================== */
@@ -27,7 +34,7 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 CREATE TABLE IF NOT EXISTS nvl_raw.load_batch (
     id            bigserial PRIMARY KEY,           -- bảng khác gọi là batch_id
     report_code   text NOT NULL
-                  CHECK (report_code IN ('A11_PURCHASE','A05_RECEIPT','A03_ISSUE','XNT_DETAIL','A06_STOCK','BOM','PROCESSING_COST')),
+                  CHECK (report_code IN ('A11_PURCHASE','A05_RECEIPT','A03_ISSUE','A06_STOCK','BOM')),
     file_name     text NOT NULL,        -- tên file lúc bỏ vào inbox
     archive_path  text,                 -- đường dẫn trong data/archive (đã đổi tên / thêm hậu tố) để mở lại file gốc
     file_sha256   text NOT NULL,        -- phát hiện nạp trùng file
@@ -90,19 +97,8 @@ CREATE TABLE IF NOT EXISTS nvl_raw.issue_detail (
 );
 CREATE INDEX IF NOT EXISTS ix_issue_detail_batch ON nvl_raw.issue_detail (batch_id);
 
--- A06 Báo cáo xuất nhập tồn tổng hợp (dự phòng khi không có bản chi tiết)
-CREATE TABLE IF NOT EXISTS nvl_raw.stock_summary (
-    batch_id bigint NOT NULL REFERENCES nvl_raw.load_batch (id) ON DELETE CASCADE,
-    sheet_name text, row_no integer,
-    item_code text, item_name text, item_group_code text, item_group_name text,
-    wh_code text, wh_name text, uom_code text, uom_name text,
-    open_qty text, open_amount text, in_qty text, in_amount text,
-    out_qty text, out_amount text, close_qty text, close_amount text
-);
-CREATE INDEX IF NOT EXISTS ix_stock_summary_batch ON nvl_raw.stock_summary (batch_id);
-
--- XNT CHI TIẾT: như A06 nhưng tách SL nhập/xuất theo từng loại (gồm điều chỉnh kiểm kê).
--- Nguồn chính cho tồn kỳ; ưu tiên hơn A06 khi cùng kỳ × kho.
+-- A06 Báo cáo xuất nhập tồn chi tiết: SL nhập/xuất tách theo từng loại (gồm điều chỉnh kiểm kê).
+-- Nguồn tồn đầu kỳ / cuối kỳ theo kho.
 CREATE TABLE IF NOT EXISTS nvl_raw.stock_ledger_detail (
     batch_id bigint NOT NULL REFERENCES nvl_raw.load_batch (id) ON DELETE CASCADE,
     sheet_name text, row_no integer,
@@ -129,18 +125,6 @@ CREATE TABLE IF NOT EXISTS nvl_raw.recipe (
 );
 CREATE INDEX IF NOT EXISTS ix_recipe_batch ON nvl_raw.recipe (batch_id);
 
--- Processing cost iPOS: chỉ lưu tham chiếu, không dùng tính giá
-CREATE TABLE IF NOT EXISTS nvl_raw.processing_cost (
-    batch_id bigint NOT NULL REFERENCES nvl_raw.load_batch (id) ON DELETE CASCADE,
-    sheet_name text, row_no integer,
-    product_code text, product_name text, uom_code text, uom_name text,
-    wh_code text, wh_name text, qty text,
-    material_total text,     -- Tổng giá vốn NVL
-    amount text,             -- Giá vốn
-    unit_price text,         -- Đơn giá bán
-    ratio text               -- Tỷ lệ giá vốn
-);
-CREATE INDEX IF NOT EXISTS ix_processing_cost_batch ON nvl_raw.processing_cost (batch_id);
 
 /* =====================================================================
    NVL – danh mục
@@ -366,7 +350,7 @@ CREATE TABLE IF NOT EXISTS nvl.fact_purchase_line (
 CREATE INDEX IF NOT EXISTS ix_pur_date_wh  ON nvl.fact_purchase_line (doc_date, warehouse_code);
 CREATE INDEX IF NOT EXISTS ix_pur_material ON nvl.fact_purchase_line (material_code, doc_date);
 
--- Tồn kỳ + tiêu hao thực tế theo KỲ KIỂM KÊ (kỳ của file XNT): 1 kỳ × 1 kho × 1 NVL.
+-- Tồn kỳ + tiêu hao thực tế theo KỲ KIỂM KÊ (kỳ của file A06 XNT chi tiết): 1 kỳ × 1 kho × 1 NVL.
 --   actual_usage_qty = open + in_qty_ex_adjust − out_qty_ex_usage − close
 --   variance_qty     = actual_usage_qty − std_usage_qty
 -- Kỳ của cùng một kho KHÔNG được chồng nhau (vd 01–23/11 và 01–30/11): khi nạp kỳ mới,
@@ -377,7 +361,7 @@ CREATE TABLE IF NOT EXISTS nvl.fact_stock_period (
     to_date           date NOT NULL,          -- (trước: period_to)
     warehouse_code    text NOT NULL,
     material_code     text NOT NULL,
-    source_report     text NOT NULL CHECK (source_report IN ('XNT_DETAIL','A06','NONE')),
+    source_report     text NOT NULL CHECK (source_report IN ('A06','NONE')),  -- A06 = XNT chi tiết; NONE = kỳ không có file
     uom_code          text,
     open_qty          numeric,
     purchase_qty      numeric, adjust_in_qty  numeric, transfer_in_qty  numeric, process_in_qty numeric,

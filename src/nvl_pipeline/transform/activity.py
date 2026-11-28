@@ -3,8 +3,8 @@
 Quy tắc: kho / NVL / món KHÔNG xuất hiện trong file iPOS nào suốt INACTIVE_AFTER_MONTHS tháng (mặc định 2)
 → is_active = false. Xuất hiện lại trong file mới → tự bật lại true.
 
-"Xuất hiện" = có trong dữ liệu clean/masters rút ra từ file (mọi loại file: mua, nhập, xuất, tồn, XNT,
-công thức, chi phí chế biến). Ngày xuất hiện = last_seen_date, ghi lúc nạp (load_nvl.write_masters):
+"Xuất hiện" = có trong dữ liệu clean/masters rút ra từ file (mọi loại file: mua A11, nhập A05, xuất A03,
+XNT chi tiết A06, công thức BOM). Ngày xuất hiện = last_seen_date, ghi lúc nạp (load_nvl.write_masters):
 ngày cuối kỳ của file, file không có kỳ (công thức) = ngày nạp.
 
 Mốc so sánh = ngày dữ liệu mới nhất đã nạp (không phải hôm nay): pipeline ngừng nạp file một thời gian

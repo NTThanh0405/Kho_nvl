@@ -25,13 +25,16 @@ def refresh_bom(conn):
                           WHERE c.material_code = l.material_code AND c.uom_code = l.uom_code)""")
     # hàng bán thẳng (món trùng mã hàng hoá) & bán thành phẩm (món có công thức đồng thời là NVL)
     db.execute(conn, """
-        UPDATE nvl.dim_product p SET resale_material_code = p.code
+        UPDATE nvl.dim_product p SET resale_material_code = p.code, updated_at = now()
         WHERE resale_material_code IS NULL
           AND EXISTS (SELECT 1 FROM nvl.dim_material m WHERE m.code = p.code)""")
     db.execute(conn, """
-        UPDATE nvl.dim_material m SET is_semi_finished =
-          EXISTS (SELECT 1 FROM nvl.bom_header h WHERE h.product_code = m.code)
-          AND EXISTS (SELECT 1 FROM nvl.bom_line l WHERE l.material_code = m.code)""")
+        UPDATE nvl.dim_material m SET is_semi_finished = s.v, updated_at = now()
+        FROM (SELECT d.code,
+                     EXISTS (SELECT 1 FROM nvl.bom_header h WHERE h.product_code = d.code)
+                     AND EXISTS (SELECT 1 FROM nvl.bom_line l WHERE l.material_code = d.code) AS v
+              FROM nvl.dim_material d) s
+        WHERE s.code = m.code AND m.is_semi_finished IS DISTINCT FROM s.v""")
 
     # hiệu lực: món × kho × ngày → công thức có Ngày áp dụng lớn nhất ≤ ngày bán
     # trùng ngày: riêng kho > đang hoạt động > cập nhật sau. Công thức tắt vẫn dùng cho quá khứ.

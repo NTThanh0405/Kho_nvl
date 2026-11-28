@@ -1,4 +1,4 @@
-"""Phân loại NVL tự động (dim_material.material_class)."""
+"""Phân loại NVL tự động (nvl.dim_material.class, is_stock_item)."""
 import logging
 
 import numpy as np

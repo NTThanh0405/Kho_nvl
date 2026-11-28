@@ -39,5 +39,9 @@ def clean_movements(code, df, batch_id, doc_types):
     dtypes = doc_types[["key", "doc_type_name", "direction", "movement_class"]]
     out["key"] = out.doc_type_name.map(norm_name)
     out = out.drop(columns="doc_type_name").merge(dtypes, on="key", how="left").drop(columns="key")
+    unk = out.direction.isna()          # doc_type_name / class / direction là NOT NULL trong fact_stock_movement
+    if unk.any():
+        log.warning("bỏ %s dòng có loại chứng từ không có trong dim_doc_type", int(unk.sum()))
+        out = out[~unk].copy()
     out["signed_base_qty"] = out.direction * out.base_qty
     return src, out.rename(columns={"movement_class": "class", "line_seq": "seq"})   # tên cột trong DB

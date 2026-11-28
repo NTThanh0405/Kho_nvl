@@ -18,12 +18,15 @@ def _p(*a):
 # ---------------------------------------------------------------- 7. tồn theo ngày
 def calc_stock_daily(conn, month):
     m_from, m_to = db.month_bounds(month)
-    opening = db.read_df(conn, "SELECT warehouse_code, material_code, sum(open_qty) AS month_open "
-                               "FROM nvl.fact_stock_period WHERE from_date = %s GROUP BY 1, 2", (m_from,))
-    if opening.empty:     # không có A06 đầu kỳ → lấy tồn cuối ngày trước
-        opening = db.read_df(conn, "SELECT warehouse_code, material_code, close_qty AS month_open "
-                                   "FROM nvl.fact_stock_daily WHERE date = %s",
-                             (m_from - dt.timedelta(days=1),))
+    # tồn đầu tháng theo TỪNG KHO: kho có kỳ A06 bắt đầu ngày 1 → lấy tồn đầu kỳ của file;
+    # kho còn lại → tồn cuối ngày trước (fact_stock_daily tháng trước)
+    a06_open = db.read_df(conn, "SELECT warehouse_code, material_code, sum(open_qty) AS month_open "
+                                "FROM nvl.fact_stock_period WHERE from_date = %s AND source_report = 'A06' "
+                                "GROUP BY 1, 2", (m_from,))
+    prev_close = db.read_df(conn, "SELECT warehouse_code, material_code, close_qty AS month_open "
+                                  "FROM nvl.fact_stock_daily WHERE date = %s", (m_from - dt.timedelta(days=1),))
+    opening = pd.concat([a06_open, prev_close[~prev_close.warehouse_code.isin(set(a06_open.warehouse_code))]],
+                        ignore_index=True)
     mv = db.read_df(conn, """
         SELECT doc_date AS stock_date, warehouse_code, material_code, class AS movement_class,
                sum(base_qty) AS qty, sum(signed_base_qty) AS net
@@ -82,17 +85,12 @@ IN_EX_ADJ = ["purchase_qty", "transfer_in_qty", "process_in_qty", "return_in_qty
              "other_in_qty", "recall_in_qty"]
 OUT_EX_USAGE = ["transfer_out_qty", "waste_qty", "process_out_qty", "return_out_qty", "prep_out_qty",
                 "other_out_qty"]
-CLASS_TO_COL = {"PURCHASE": "purchase_qty", "TRANSFER_IN": "transfer_in_qty", "PROCESS_IN": "process_in_qty",
-                "RETURN_IN": "return_in_qty", "PREP_IN": "prep_in_qty", "OTHER_IN": "other_in_qty",
-                "RECALL_IN": "recall_in_qty", "COUNT_ADJ_IN": "adjust_in_qty",
-                "SALE_OTHER": "sale_other_qty", "COUNT_ADJ_OUT": "adjust_out_qty", "TRANSFER_OUT": "transfer_out_qty",
-                "WASTE": "waste_qty", "PROCESS_OUT": "process_out_qty", "SALE_POS": "sale_pos_qty",
-                "RETURN": "return_out_qty", "PREP_OUT": "prep_out_qty", "OTHER_OUT": "other_out_qty"}
 
 
 def calc_period_usage(conn, month):
-    """Kỳ = kỳ của file XNT (kết thúc tại thời điểm kiểm kê). Tồn cuối kỳ đã gồm điều chỉnh kiểm kê.
-    XNT chi tiết: lấy thẳng các cột theo loại. A06: lấy loại từ A03/A05, điều chỉnh = phần A06 lệch với chi tiết.
+    """Kỳ = kỳ của file A06 (XNT chi tiết, kết thúc tại thời điểm kiểm kê). Tồn cuối kỳ đã gồm điều chỉnh kiểm kê;
+    SL nhập/xuất theo từng loại (kể cả điều chỉnh) lấy thẳng từ file → adjust_source = 'FILE'.
+    Dòng NONE = kho × NVL có tiêu hao định mức nhưng không có trong file → adjust_source = 'NONE'.
     Mỗi kỳ được tính ở tháng chứa to_date và dùng giá vốn của tháng đó (kỳ vắt 25/10–23/11 → giá tháng 11)."""
     m_from, m_to = db.month_bounds(month)
     in_month = "to_date BETWEEN %s AND %s"
@@ -108,7 +106,7 @@ def calc_period_usage(conn, month):
         return
     k2 = ["warehouse_code", "material_code"]
     # Mỗi kho chỉ nhận dòng định mức (NONE) ở kỳ của chính kho đó, để kỳ của 1 kho không chồng nhau
-    # (ràng buộc ex_stock_period_overlap). Kho không có kỳ XNT/A06 nào kết thúc trong tháng → gán vào kỳ kết thúc
+    # (ràng buộc ex_stock_period_overlap). Kho không có kỳ A06 nào kết thúc trong tháng → gán vào kỳ kết thúc
     # muộn nhất, trừ khi kho đó đã có kỳ khác (của tháng khác) chồng lên kỳ này.
     groups = sorted(per.groupby(["from_date", "to_date"]).groups, key=lambda k: (k[1], k[0]))
     wh_in_file = set(per.warehouse_code)
@@ -120,23 +118,7 @@ def calc_period_usage(conn, month):
     for (pf, pt), p in per.groupby(["from_date", "to_date"]):
         p = p.copy()
         is_last = (pf, pt) == groups[-1]
-        mv = db.read_df(conn, """
-            SELECT warehouse_code, material_code, class AS movement_class, sum(base_qty) AS qty
-            FROM nvl.fact_stock_movement WHERE doc_date BETWEEN %s AND %s GROUP BY 1, 2, 3""", (pf, pt))
-        mv["col"] = mv.movement_class.map(CLASS_TO_COL)
-        mvp = mv.dropna(subset=["col"]).pivot_table(index=k2, columns="col", values="qty", aggfunc="sum", fill_value=0)
-        a06 = p.source_report != "XNT_DETAIL"
-        if a06.any():   # A06: thay cột theo loại bằng chi tiết; phần lệch còn lại coi là điều chỉnh kiểm kê
-            sub = p[a06].set_index(k2)
-            cols = list(CLASS_TO_COL.values())
-            det = mvp.reindex(sub.index).reindex(columns=cols).fillna(0)
-            sub[cols] = det.values
-            gap = sub.close_qty - (sub.open_qty + det[[c for c in cols if c in IN_EX_ADJ + ["adjust_in_qty"]]].sum(axis=1)
-                                   - det[[c for c in cols if c not in IN_EX_ADJ + ["adjust_in_qty"]]].sum(axis=1))
-            sub["adjust_in_qty"] = sub.adjust_in_qty + gap.clip(lower=0)
-            sub["adjust_out_qty"] = sub.adjust_out_qty + (-gap).clip(lower=0)
-            p = pd.concat([p[~a06], sub.reset_index()], ignore_index=True)
-        p["adjust_source"] = np.where(p.source_report == "XNT_DETAIL", "FILE", "DERIVED")
+        p["adjust_source"] = "FILE"                  # A06 = XNT chi tiết: điều chỉnh kiểm kê có sẵn trong file
         std = db.read_df(conn, """
             SELECT warehouse_code, material_code, sum(base_qty) AS std_usage_qty
             FROM nvl.fact_theoretical_usage

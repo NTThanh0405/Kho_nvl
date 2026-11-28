@@ -39,8 +39,7 @@ def build_masters(code, df, known_doc_types):
     pairs = {"A11_PURCHASE": [("to_wh_code", "to_wh_name")],
              "A05_RECEIPT": [("to_wh_code", "to_wh_name"), ("from_wh_code", "from_wh_name")],
              "A03_ISSUE": [("from_wh_code", "from_wh_name"), ("to_wh_code", "to_wh_name")],
-             "A06_STOCK": [("wh_code", "wh_name")], "XNT_DETAIL": [("wh_code", "wh_name")],
-             "PROCESSING_COST": [("wh_code", "wh_name")]}.get(code, [])
+             "A06_STOCK": [("wh_code", "wh_name")]}.get(code, [])
     wh = pd.concat([pd.DataFrame({"warehouse_code": g(c), "warehouse_name": g(n)}) for c, n in pairs]
                    or [pd.DataFrame(columns=["warehouse_code", "warehouse_name"])])
     if code == "BOM":
@@ -57,9 +56,8 @@ def build_masters(code, df, known_doc_types):
     upairs = {"A11_PURCHASE": [("doc_uom_code", "doc_uom_name"), ("base_uom_code", "base_uom_name")],
               "A05_RECEIPT": [("doc_uom_code", "doc_uom_name"), ("base_uom_code", "base_uom_name")],
               "A03_ISSUE": [("doc_uom_code", "doc_uom_name"), ("base_uom_code", "base_uom_name")],
-              "A06_STOCK": [("uom_code", "uom_name")], "XNT_DETAIL": [("uom_code", "uom_name")],
-              "BOM": [("material_uom_code", None), ("product_uom_code", None)],
-              "PROCESSING_COST": [("uom_code", "uom_name")]}[code]
+              "A06_STOCK": [("uom_code", "uom_name")],
+              "BOM": [("material_uom_code", None), ("product_uom_code", None)]}[code]
     uom = pd.concat([pd.DataFrame({"uom_code": g(c), "uom_name": g(n) if n else pd.NA}) for c, n in upairs])
     uom = _first_non_null(uom, "uom_code", ["uom_name"])
     si = {"GR": ("mass", 1), "KG": ("mass", 1000), "ML": ("volume", 1), "LIT": ("volume", 1000)}
@@ -68,10 +66,10 @@ def build_masters(code, df, known_doc_types):
     out["dim_uom"] = uom
 
     # NVL / hàng hoá
-    if code in ("A11_PURCHASE", "A05_RECEIPT", "A03_ISSUE", "A06_STOCK", "XNT_DETAIL"):
+    if code in ("A11_PURCHASE", "A05_RECEIPT", "A03_ISSUE", "A06_STOCK"):
         mat = pd.DataFrame({"material_code": g("item_code"), "material_name": g("item_name"),
                             "item_group_code": g("item_group_code"), "item_group_name": g("item_group_name"),
-                            "base_uom_code": g("uom_code" if code in ("A06_STOCK", "XNT_DETAIL") else "base_uom_code")})
+                            "base_uom_code": g("uom_code" if code == "A06_STOCK" else "base_uom_code")})
     elif code == "BOM":
         mat = pd.DataFrame({"material_code": g("material_code"), "material_name": g("material_name"),
                             "item_group_code": pd.NA, "item_group_name": pd.NA, "base_uom_code": pd.NA})
@@ -90,10 +88,9 @@ def build_masters(code, df, known_doc_types):
         out["dim_supplier"] = sup
 
     # món bán
-    if code in ("A03_ISSUE", "BOM", "PROCESSING_COST"):
+    if code in ("A03_ISSUE", "BOM"):
         prod = pd.DataFrame({"product_code": g("product_code"), "product_name": g("product_name"),
-                             "product_uom_code": g("product_uom_code") if code == "BOM"
-                             else (g("uom_code") if code == "PROCESSING_COST" else pd.NA)})
+                             "product_uom_code": g("product_uom_code") if code == "BOM" else pd.NA})
         prod = _first_non_null(prod, "product_code", ["product_name", "product_uom_code"])
         prod["fabi_item_id"] = prod.product_code
         out["dim_product"] = prod
