@@ -33,17 +33,43 @@ SEEN_TABLES = {"dim_warehouse", "dim_material", "dim_product"}                  
 
 def write_masters(conn, masters, seen_date=None):
     """Upsert danh mục. seen_date: ngày dữ liệu của file (to_date của kỳ; file không có kỳ = ngày nạp)
-    → ghi vào last_seen_date, chỉ tăng không lùi. Dùng cho quy tắc is_active (transform/activity)."""
+    → ghi vào last_seen_date, chỉ tăng không lùi. Dùng cho quy tắc is_active (transform/activity).
+
+    Tên / nhóm / ĐVT của kho, NVL, món: iPOS cho đổi tên mã (vd NVL-TP-3 'Arabica  Ethiopia Blend' →
+    'Arabica Cầu Đất ( 16.11.26)') nhưng phiếu lập trước đó vẫn mang tên cũ. Vì vậy chỉ ghi đè khi ngày của tên
+    trong file >= last_seen_date đang lưu:
+      - A06 / công thức (ảnh chụp danh mục lúc xuất): ngày của tên = seen_date;
+      - A03 / A05 / A11 (tên theo từng phiếu): ngày của tên = ngày phiếu mới nhất của mã trong file (cột _name_date
+        do clean.masters tính) → file kỳ cũ, hoặc file cùng kỳ mà mã chỉ có phiếu trước ngày đổi tên, không ghi đè.
+    Mã chưa có trong bảng luôn được thêm."""
     for table, df in masters.items():
         if df is None or df.empty:
             continue
         keys, update_cols = UPSERT_SPEC[table]
+        name_date = df.pop("_name_date") if "_name_date" in df else None
         greatest = []
         if seen_date is not None and table in SEEN_TABLES:
             df = df.assign(last_seen_date=seen_date)
             greatest = ["last_seen_date"]
+            df = _keep_newer_names(conn, table, df, keys[0], update_cols, name_date, seen_date)
         db.upsert_df(conn, f"nvl.{table}", df, keys, update_cols, greatest_cols=greatest,
                      touch_col="updated_at" if table in TOUCH_TABLES else None)
+
+
+def _keep_newer_names(conn, table, df, key, update_cols, name_date, seen_date):
+    """Dòng có ngày của tên < last_seen_date đang lưu → để trống update_cols (upsert coalesce giữ giá trị cũ)."""
+    seen = pd.Timestamp(seen_date)
+    nd = (pd.to_datetime(name_date) if name_date is not None else pd.Series(pd.NaT, index=df.index))
+    nd = nd.reindex(df.index).fillna(seen).clip(upper=seen).dt.normalize()
+    cur = db.read_df(conn, f"SELECT {key}, last_seen_date FROM nvl.{table} WHERE {key} = ANY(%s)",
+                     (df[key].dropna().tolist(),))
+    old = pd.to_datetime(df[key].map(cur.set_index(key).last_seen_date))
+    stale = old.notna() & (nd < old)
+    cols = [c for c in update_cols if c in df]
+    if stale.any() and cols:
+        df = df.copy()
+        df.loc[stale, cols] = None
+    return df
 
 
 # ---------------------------------------------------------------- phát sinh

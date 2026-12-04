@@ -153,6 +153,7 @@ nvl-pipeline check                  # chỉ kiểm tra DB đã có đủ bảng 
 - **Chạy lại an toàn:** file đã nạp (cùng SHA-256) bị bỏ qua. Mỗi file được xoá rồi nạp lại theo kỳ × kho. Bước tính theo tháng chạy lại bao nhiêu lần cũng cho cùng kết quả.
 - **Kiểm tra sau mỗi lần chạy:** `nvl_raw.load_batch` (status `processed`/`failed`, cột `archive_path`), thư mục `data/failed/`, và cột `store_map_method` trong `nvl.dim_warehouse`.
 - **Danh mục tự cập nhật:** `updated_at` = lần cuối dữ liệu của dòng thực sự đổi (tên, nhóm, ghép cửa hàng, phân loại, trạng thái…); nạp lại file giống hệt không đổi `updated_at`. `last_seen_date` = ngày dữ liệu của file gần nhất có mã (cuối kỳ; file công thức = ngày nạp). `is_active` tính từ `last_seen_date` so với ngày dữ liệu mới nhất đã nạp, không so với hôm nay.
+- **Tên mã đổi trên iPOS:** phiếu lập trước ngày đổi tên vẫn mang tên cũ (vd NVL-TP-3 "Arabica  Ethiopia Blend" → "Arabica Cầu Đất ( 16.11.26)"). Tên / nhóm / ĐVT của kho, NVL, món chỉ được ghi đè khi ngày của tên ≥ `last_seen_date` đang lưu: A06 và file công thức lấy ngày cuối kỳ / ngày nạp; A03, A05, A11 lấy ngày phiếu mới nhất của mã trong file, và trong 1 file lấy tên ở phiếu mới nhất. Nạp file kỳ cũ sau, hoặc file chỉ có phiếu trước ngày đổi tên, không làm tên quay về tên cũ.
 
 ## 4. Cấu hình (.env)
 
